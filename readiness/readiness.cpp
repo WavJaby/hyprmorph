@@ -259,7 +259,14 @@ AliasDifference aliasDifference(const Color& frame, const Alias& alias, const Po
     return {sum / count, static_cast<double>(changed) / count};
 }
 
-Detector::Detector(Policy policy, std::vector<Alias> aliases) : policy_(std::move(policy)), aliases_(std::move(aliases)) {}
+Detector::Detector(Policy policy, std::vector<Alias> aliases, bool staticLayoutKnown)
+    : policy_(std::move(policy)), aliases_(std::move(aliases)), staticLayoutKnown_(staticLayoutKnown) {}
+
+std::optional<bool> Detector::staticLayout() const {
+    if (anchored_) return !anchorBroken_;
+    if (afterPlaceholder_) return false;
+    return std::nullopt;
+}
 
 Observation Detector::observe(const Image& frame, double elapsedMs, const Evidence& evidence) {
     const bool targetGeometry = evidence.targetGeometry;
@@ -297,11 +304,12 @@ Observation Detector::observe(const Image& frame, double elapsedMs, const Eviden
         if (matchesAlias) {
             o.placeholder = true;
             if (!placeholderSinceMs_) placeholderSinceMs_ = elapsedMs;
-            if (elapsedMs - *placeholderSinceMs_ < policy_.placeholderWaitMs) placeholderBlocks = true;
+            if (elapsedMs - *placeholderSinceMs_ < (staticLayoutKnown_ ? policy_.placeholderConfirmMs : policy_.placeholderWaitMs)) placeholderBlocks = true;
             else {
                 // Unchanged for the whole wait: final frame of a static layout. It has been quiet since it appeared, so it may select now.
                 placeholderPhase_ = false;
                 anchored_ = true;
+                afterPlaceholder_ = true;  // an accepted placeholder: its confirm window and any later frame's use placeholderConfirmMs
                 justAnchored = true;
                 anchor_ = current;
                 quietSinceMs_ = placeholderSinceMs_;
@@ -326,7 +334,10 @@ Observation Detector::observe(const Image& frame, double elapsedMs, const Eviden
     } else {
         o.revoked = readyMs_ && (!eligible || changed || (o.anchor && !quiet(*o.anchor, policy_)));
     }
-    if (o.revoked) readyMs_.reset();
+    if (o.revoked) {
+        readyMs_.reset();
+        anchorBroken_ = anchorBroken_ || anchored_;
+    }
     if (!eligible) {
         anchor_.reset(); quietSinceMs_.reset(); quietSamples_ = 0;
     } else if (layoutMode && readyMs_) {
@@ -334,6 +345,7 @@ Observation Detector::observe(const Image& frame, double elapsedMs, const Eviden
     } else if (justAnchored) {
         ++quietSamples_;  // placeholder just accepted as static: keep the window that started when it appeared
     } else if (!anchor_ || !consecutive || changed || !quiet(*o.anchor, policy_)) {
+        anchorBroken_ = anchorBroken_ || (anchored_ && !justAnchored && (changed || (o.anchor && !quiet(*o.anchor, policy_))));  // a different layout replaced the anchored frame
         anchor_ = current;
         quietSinceMs_ = elapsedMs;
         quietSamples_ = 1;

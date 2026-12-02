@@ -84,6 +84,9 @@ namespace {
         bool                       settled = false, waitCounted = false;
         std::optional<Prep::SAnswer> answer;
         bool                       stageWanted = false;
+        // Readiness hint: the last generation that saw a placeholder ended as a static layout (Readiness::SEvent::staticLayout). Lives
+        // with the window ref, so a new window at a dead window's address starts without it.
+        bool                       staticLayout = false;
     };
     // unique_ptr: precommit lambdas hold STracked*, which must survive vector growth.
     std::vector<std::unique_ptr<STracked>> tracked;
@@ -127,6 +130,7 @@ namespace {
     std::map<std::string, unsigned long> detachReasons;
     struct SReadinessCounters {
         unsigned long selected = 0, vetoed = 0, revoked = 0, errors = 0;
+        unsigned long staticHinted = 0, staticLearned = 0, staticDropped = 0; // generations begun with the hint; hint set; hint cleared
     } readinessCounts;
     struct SWorkerState {
         unsigned long downs = 0, spawnFailures = 0;
@@ -248,7 +252,8 @@ namespace {
         t.waitCounted = false;
         t.stageWanted    = false;
         auto dump        = cfgReadinessDump->value();
-        Readiness::beginGeneration(windowId(w), t.generation, t.resizeNs, dump == "[[EMPTY]]" ? "" : dump);
+        readinessCounts.staticHinted += t.staticLayout;
+        Readiness::beginGeneration(windowId(w), t.generation, t.resizeNs, dump == "[[EMPTY]]" ? "" : dump, t.staticLayout);
     }
 
     void attachSurface(STracked& t, PHLWINDOW w) {
@@ -516,7 +521,13 @@ namespace {
                             ++prepCounts.meshRevoked;
                     }
                     break;
-                case Readiness::SEvent::SUMMARY: trace("readiness summary " + e.text); break;
+                case Readiness::SEvent::SUMMARY:
+                    trace("readiness summary " + e.text);
+                    if (t && e.staticLayout && *e.staticLayout != t->staticLayout) {
+                        ++(*e.staticLayout ? readinessCounts.staticLearned : readinessCounts.staticDropped);
+                        t->staticLayout = *e.staticLayout;
+                    }
+                    break;
                 case Readiness::SEvent::ERROR:
                     ++readinessCounts.errors;
                     warn("readiness error: " + e.text);
@@ -721,7 +732,8 @@ namespace {
                              {"refused_spent", h.refusedSpent}, {"refused_spring", h.refusedSpring}, {"refused_idle", h.refusedIdle}, {"adopted", h.adopted},
                              {"stale_dropped", h.staleDropped}})},
             {"readiness", object({{"selected", readinessCounts.selected}, {"vetoed", readinessCounts.vetoed}, {"revoked", readinessCounts.revoked},
-                                  {"errors", readinessCounts.errors}})},
+                                  {"errors", readinessCounts.errors}, {"static_hinted", readinessCounts.staticHinted},
+                                  {"static_learned", readinessCounts.staticLearned}, {"static_dropped", readinessCounts.staticDropped}})},
             {"prep", object({{"staged", prepCounts.staged}, {"stage_retries", prepCounts.stageRetries}, {"too_small", prepCounts.tooSmall},
                              {"requests", pc.requests}, {"dropped", pc.dropped}, {"replaced", pc.replaced}, {"ok", pc.ok}, {"refused", pc.refused},
                              {"stale", prepCounts.stale}, {"early", prepCounts.early}, {"in_hold", prepCounts.inHold}, {"after_hold", prepCounts.afterHold}})},

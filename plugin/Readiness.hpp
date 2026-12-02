@@ -8,6 +8,7 @@
 #include "Thumbnail.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,8 @@ namespace Readiness {
     void stop();
 
     // dumpDir non-empty: this generation's thumbnails + a replay manifest go there, so the detector's decisions can be replayed offline.
-    void beginGeneration(uint64_t window, uint64_t generation, uint64_t resizeNs, std::string dumpDir);
+    // staticLayoutKnown: the window's last verdict (SEvent::staticLayout) was true -> readiness::Detector's short placeholder wait.
+    void beginGeneration(uint64_t window, uint64_t generation, uint64_t resizeNs, std::string dumpDir, bool staticLayoutKnown);
     void endGeneration(uint64_t window);
     void noteCommit(uint64_t window, uint64_t commit);
     void submit(Thumbnail::SFrame&& frame); // geometry/new-buffer evidence is implied: only frames acked at the target size are sampled
@@ -35,6 +37,7 @@ namespace Readiness {
         uint32_t    candidate = 0; // CANDIDATE, SELECTED: the detector's confirm-window counter, > 0
         double      elapsedMs = 0;
         std::string text; // SUMMARY: one JSON object; ERROR: reason
+        std::optional<bool> staticLayout; // SUMMARY: readiness::Detector::staticLayout(), the window's hint for its next generation
     };
     std::vector<SEvent> drain();
 }

@@ -27,6 +27,7 @@ namespace {
     struct SBegin {
         uint64_t    window, generation, resizeNs;
         std::string dumpDir;
+        bool        staticLayoutKnown;
     };
     struct SEnd {
         uint64_t window;
@@ -44,7 +45,7 @@ namespace {
         uint64_t                           lastObservationNs = 0;
         int                                frames = 0, observations = 0, selections = 0, vetoes = 0, revocations = 0;
         std::optional<double>              firstSelectionMs;
-        bool                               readyAtEnd = false;
+        bool                               readyAtEnd = false, staticLayoutKnown = false;
         std::vector<double>                analysis;
         std::filesystem::path              dumpDir;  // empty = no dump
         std::ofstream                      manifest;
@@ -86,7 +87,8 @@ namespace {
                                        R"("revocations": {}, "first_selection_ms": {}, "ready_at_end": {}, "analysis_ms_median": {:.3f}, "analysis_ms_max": {:.3f}}})",
                                        g.window, g.generation, g.frames, g.observations, g.selections, g.vetoes, g.revocations,
                                        g.firstSelectionMs ? std::format("{:.1f}", *g.firstSelectionMs) : "null", g.readyAtEnd, a.empty() ? 0. : a[a.size() / 2],
-                                       a.empty() ? 0. : a.back())});
+                                       a.empty() ? 0. : a.back()),
+              .staticLayout = g.detector ? g.detector->staticLayout() : std::nullopt});
         if (g.manifest.is_open())
             g.manifest << "end\n";
     }
@@ -149,6 +151,7 @@ namespace {
             g.window     = b->window;
             g.generation = b->generation;
             g.resizeNs   = b->resizeNs;
+            g.staticLayoutKnown = b->staticLayoutKnown;
             if (!b->dumpDir.empty()) {
                 std::error_code ec;
                 std::filesystem::create_directories(b->dumpDir, ec);
@@ -158,6 +161,8 @@ namespace {
                 else {
                     g.dumpDir = b->dumpDir;
                     g.manifest << "trial " << std::format("{:x}-{}", g.window, g.generation) << '\n';
+                    if (g.staticLayoutKnown)
+                        g.manifest << "static-layout-known\n";
                 }
             }
         } else if (auto* e = std::get_if<SEnd>(&input)) {
@@ -178,7 +183,7 @@ namespace {
                 return;
             }
             if (!g->second.detector)
-                g->second.detector = std::make_unique<Detector>(Policy{}, buildAliases(g->second, frame.width, frame.height));
+                g->second.detector = std::make_unique<Detector>(Policy{}, buildAliases(g->second, frame.width, frame.height), g->second.staticLayoutKnown);
             g->second.latest = std::make_shared<Thumbnail::SFrame>(std::move(frame));
             g->second.fresh  = true;
             ++g->second.frames;
@@ -298,8 +303,8 @@ void Readiness::stop() {
     inputs.clear();
 }
 
-void Readiness::beginGeneration(uint64_t window, uint64_t generation, uint64_t resizeNs, std::string dumpDir) {
-    push(SBegin{window, generation, resizeNs, std::move(dumpDir)});
+void Readiness::beginGeneration(uint64_t window, uint64_t generation, uint64_t resizeNs, std::string dumpDir, bool staticLayoutKnown) {
+    push(SBegin{window, generation, resizeNs, std::move(dumpDir), staticLayoutKnown});
 }
 
 void Readiness::endGeneration(uint64_t window) {

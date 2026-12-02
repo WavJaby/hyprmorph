@@ -143,11 +143,19 @@ bool quiet(const Comparison& c, const Policy& policy);
 // One detector per window per resize generation: the caller creates a new one when the window's generation changes.
 class Detector {
 public:
-    Detector(Policy policy, std::vector<Alias> aliases);
+    // staticLayoutKnown: an earlier generation of the same window ended as a static layout (staticLayout() == true). A placeholder then has to
+    // stay only placeholderConfirmMs instead of placeholderWaitMs before it is anchored. Per frame a static layout (kitty: text anchored
+    // top-left, new-size buffer at 1 ms) and a real placeholder (vesktop: old content at the new size for up to ~320 ms) look the same, and
+    // so does their protocol traffic (both commit full-damage new-size buffers every frame), so only the window's own history separates them.
+    // A wrong hint costs one revocation when the real layout arrives; the caller then drops the hint (staticLayout() == false).
+    Detector(Policy policy, std::vector<Alias> aliases, bool staticLayoutKnown = false);
     Observation observe(const Image& frame, double elapsedMs, const Evidence& evidence);
     // Adapter veto of a just-selected frame (sample too old, or a resize arrived during analysis): undo the selection, keep the confirm window.
     void cancelSelection() { readyMs_.reset(); }
     const Policy& policy() const { return policy_; }
+    // Verdict for the caller's per-window hint: true = anchored as a static layout and never replaced; false = a placeholder was replaced by a
+    // different frame, before or after it was anchored; nullopt = no placeholder seen (no evidence either way).
+    std::optional<bool> staticLayout() const;
 
 private:
     Policy policy_;
@@ -156,7 +164,8 @@ private:
     std::optional<double> previousMs_, quietSinceMs_, updateMs_, readyMs_;
     int quietSamples_ = 0, generation_ = 0;
     bool updateEvidence_ = false;
-    bool placeholderPhase_ = true, afterPlaceholder_ = false, anchored_ = false;  // placeholder rule state
+    bool placeholderPhase_ = true, afterPlaceholder_ = false, anchored_ = false, anchorBroken_ = false;  // placeholder rule state
+    bool staticLayoutKnown_ = false;
     std::optional<double> placeholderSinceMs_;
 };
 
