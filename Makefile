@@ -2,8 +2,18 @@
 # is the .so alone. Needs Hyprland headers (pkg-config hyprland), hyprutils, libdrm, EGL/GLESv2/GBM and OpenCV 5 (worker only).
 CXX ?= c++
 
+# pkg-config module:Arch package for every module the build reads. hyprpm cannot install dependencies (hyprpm.toml has no field for them),
+# so a missing module stops here with the install command instead of a compiler error.
+REQUIRED := hyprland:hyprland hyprutils:hyprutils libdrm:libdrm egl:libglvnd glesv2:libglvnd gbm:mesa opencv5:opencv
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+MISSING := $(strip $(foreach r,$(REQUIRED),$(if $(shell pkg-config --exists $(word 1,$(subst :, ,$(r))) && echo y),,$(r))))
+ifneq ($(MISSING),)
+$(error missing pkg-config modules: $(foreach r,$(MISSING),$(word 1,$(subst :, ,$(r)))) -- on Arch: sudo pacman -S --needed $(sort $(foreach r,$(MISSING),$(word 2,$(subst :, ,$(r))))))
+endif
+endif
+
 PREP_CXXFLAGS := -O2 -std=c++20 -Wall -Wextra -ffp-contract=off $(shell pkg-config --cflags opencv5 egl glesv2 gbm)
-PREP_LIBS     := $(shell pkg-config --libs egl glesv2 gbm) -lopencv_core -lopencv_imgproc -lopencv_imgcodecs -lopencv_features -lopencv_geometry
+PREP_LIBS     := $(shell pkg-config --libs egl glesv2 gbm) -lopencv_core -lopencv_imgproc -lopencv_features -lopencv_geometry
 PREP_OBJ      := $(patsubst prep/src/%.cpp,build/prep/%.o,$(wildcard prep/src/*.cpp))
 PREP_HEADERS  := $(wildcard prep/src/*.hpp)
 

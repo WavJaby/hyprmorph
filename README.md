@@ -12,6 +12,41 @@ Natively, the window box animates but the content does not: each buffer is drawn
 
 When no mesh is ready in time (slow client, refused analysis, animation already running), the window falls back to a plain scale of the old and new images with the same crossfade, never to the native gap.
 
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph hypr["Hyprland process: hyprmorph.so"]
+        direction TB
+        resize(["Window resize starts"]) --> hold["Hold: pins the size/position animation at its start, up to hold_ms"]
+        resize --> snap["Transition: snapshot of the old content"]
+        snap --> ready["Readiness (own thread): watches thumbnails until the new-size content settles"]
+        ready --> readback["Readback: 4x4 box-averaged analysis images, old + new (GPU compute, async)"]
+        readback --> client["Prep client thread"]
+        client -- "mesh in time" --> release["Hold released: animation plays"]
+        hold -. "hold_ms over" .-> release
+        release --> geom["Geometry: per-frame triangles of every region at progress t"]
+        geom --> present["Presenter: morph layers crossfade + blur, clip layers drawn sharp"]
+        client -. "no mesh / refused / worker dead" .-> plain["Plain scale of old and new, same crossfade"]
+        plain --> present
+        present --> out(["Box-sized image drawn like the window surface"])
+    end
+
+    subgraph worker["prep-worker process (embedded in the .so, run from a memfd)"]
+        direction TB
+        proposals["Region proposals: edges, lines, contours, ORB features"] --> pairing["Pairing: old to new matches, RANSAC affine fits"]
+        pairing --> partition["Partition: split tree along seams and gutters"]
+        partition --> clip["Clip containers: unchanged anchored regions, drawn 1:1 and cropped"]
+        clip --> relayout["Midpoint relayout"]
+        relayout --> stages["Rigid / flat / constraint stages + mesh checks"]
+    end
+
+    client -- "analysis images (socketpair)" --> proposals
+    stages -- "mesh: regions, boxes, anchors" --> client
+```
+
+The compositor thread never waits: readback, readiness and the worker connection all run asynchronously, and the analysis runs in a separate process (OpenCV), so a worker crash costs only the mesh, not the compositor.
+
 ## Status
 
 First release. Tested on one machine: Hyprland 0.57.2, hyprutils 0.14.3, Arch Linux, Intel Arc (xe driver), headless and live outputs at scales 1 and 1.6. Expect rough edges on other hardware.
@@ -23,8 +58,10 @@ A plugin runs inside the compositor: a crash in it takes down Hyprland and every
 - Hyprland 0.57.2 (the plugin is built against its headers; other versions are untested and may not load)
 - hyprutils 0.14.3 (the animation hold hooks one of its functions; see Limitations)
 - libdrm, EGL, GLESv2, GBM
-- OpenCV 5 (`opencv` on Arch): core, imgproc, imgcodecs, features, geometry
+- OpenCV 5 (`opencv` on Arch, about 113 MB installed): core, imgproc, features, geometry
 - A C++23 compiler
+
+hyprpm does not install dependencies. If one is missing, the build stops with the list and the Arch command, e.g. `sudo pacman -S --needed opencv`.
 
 ## Install
 
